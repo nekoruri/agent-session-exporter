@@ -798,7 +798,7 @@ class EventStore:
 
 def read_stdin_json() -> dict[str, Any]:
     """Read one JSON object from stdin."""
-    raw = sys.stdin.read()
+    raw = getattr(sys.stdin, "buffer", sys.stdin).read()
     if not raw.strip():
         raise ValueError("Expected a JSON object on stdin.")
     value = json.loads(raw)

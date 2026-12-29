@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
 
 from . import __version__
+from .antigravity import capture_antigravity, sync_antigravity
 from .claude_cloud import pull_events
 from .codex_cloud import (
     exec_codex_cloud,
@@ -25,6 +26,8 @@ from .core import (
     render_initial_config,
 )
 from .hooks import (
+    LOCAL_HOOK_PATHS,
+    antigravity_hooks,
     claude_cloud_hooks,
     claude_hooks,
     codex_hooks,
@@ -65,7 +68,7 @@ def _valid_destination(value: str) -> str:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="agent-session-exporter",
-        description="Archive Codex and Claude sessions into an Obsidian Vault.",
+        description="Archive Codex, Claude and Antigravity sessions into an Obsidian Vault.",
     )
     parser.add_argument(
         "--config",
@@ -119,6 +122,14 @@ def _build_parser() -> argparse.ArgumentParser:
     pull.add_argument("--limit", type=int, default=500)
     pull.add_argument("--sync", action="store_true")
 
+    antigravity = subparsers.add_parser(
+        "antigravity-sync", help="ingest local Antigravity App and agy transcripts"
+    )
+    antigravity.add_argument("--sync", action="store_true")
+    antigravity.add_argument(
+        "--windows-home", type=Path, help="also scan a Windows home, e.g. /mnt/c/Users/me"
+    )
+
     cloud_sync = subparsers.add_parser(
         "codex-cloud-sync",
         help="ingest tasks exposed by the Codex Cloud CLI",
@@ -153,7 +164,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     hooks.add_argument(
         "--source",
-        choices=["codex", "claude", "claude-cloud"],
+        choices=[*LOCAL_HOOK_PATHS, "claude-cloud"],
         required=True,
     )
     hooks.add_argument(
@@ -175,7 +186,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     install_hooks.add_argument(
         "--source",
-        choices=["codex", "claude"],
+        choices=LOCAL_HOOK_PATHS,
         required=True,
     )
     install_hooks.add_argument(
@@ -186,8 +197,13 @@ def _build_parser() -> argparse.ArgumentParser:
     install_hooks.add_argument(
         "--target",
         type=Path,
-        help="override ~/.codex/hooks.json or ~/.claude/settings.json",
+        help="override the user-level hook settings path",
     )
+    for command in (hooks, install_hooks):
+        command.add_argument(
+            "--windows-home", type=Path,
+            help="configure Windows Antigravity to run ase in this WSL distribution",
+        )
 
     subparsers.add_parser("doctor", help="check local configuration")
     return parser
@@ -216,15 +232,21 @@ def _init(args: argparse.Namespace, config_path: Path) -> int:
     except OSError:
         pass
     print(f"Created {config_path}")
-    print("Next: add hooks with `ase hooks --source codex` or `--source claude`.")
+    print("Next: see `ase install-hooks --help` to add local hooks.")
     return 0
 
 
 def _capture(args: argparse.Namespace, config_path: Path) -> int:
     config = load_config(config_path)
     payload = read_stdin_json()
-    envelope = normalize_event(payload, args.source, config)
     with EventStore(config.state_dir) as store:
+        if args.source == "antigravity":
+            envelope = capture_antigravity(store, config, payload)
+            if envelope is None:
+                print("{}")
+                return 0
+        else:
+            envelope = normalize_event(payload, args.source, config)
         event_id, inserted = store.add_event(envelope)
     if config.sync_on_capture and config.vault_path is not None:
         try:
@@ -242,6 +264,8 @@ def _capture(args: argparse.Namespace, config_path: Path) -> int:
             f"event={event_id} inserted={str(inserted).lower()}",
             file=sys.stderr,
         )
+    if args.source == "antigravity":
+        print("{}")
     return 0
 
 
@@ -311,10 +335,14 @@ def run(arguments: Sequence[str] | None = None) -> int:
     if args.command == "init":
         return _init(args, config_path)
     if args.command == "hooks":
+        if args.windows_home is not None and args.source != "antigravity":
+            raise ValueError("--windows-home requires --source antigravity.")
         if args.source == "codex":
             print(codex_hooks(args.executable))
         elif args.source == "claude":
             print(claude_hooks(args.executable))
+        elif args.source == "antigravity":
+            print(antigravity_hooks(args.executable, via_wsl=args.windows_home is not None))
         else:
             if not args.inbox_url:
                 raise ValueError("--inbox-url is required for claude-cloud hooks.")
@@ -325,6 +353,7 @@ def run(arguments: Sequence[str] | None = None) -> int:
             args.source,
             executable=args.executable,
             target=args.target,
+            windows_home=args.windows_home,
         )
         print(f"Updated {target} (added {added} hook groups)")
         if args.source == "codex":
@@ -395,12 +424,15 @@ def run(arguments: Sequence[str] | None = None) -> int:
         )
         print(output, end="" if output.endswith("\n") else "\n")
         return 0
-    if args.command == "import-export":
-        inserted, examined = import_export(
-            args.path.expanduser(),
-            config,
-            source=args.source,
-        )
+    if args.command in {"import-export", "antigravity-sync"}:
+        if args.command == "antigravity-sync":
+            inserted, examined = sync_antigravity(config, args.windows_home)
+        else:
+            inserted, examined = import_export(
+                args.path.expanduser(),
+                config,
+                source=args.source,
+            )
         print(f"inserted={inserted} examined={examined}")
         if args.sync:
             written, unchanged = sync_vault(config)

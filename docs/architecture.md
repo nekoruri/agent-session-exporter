@@ -7,7 +7,7 @@ Vaultへは直接同期しない。取得・正規化・描画を分離し、別
 
 ## データフロー
 
-1. ローカルの`capture`、Cloud poller、export importerがイベントを受け取る。
+1. ローカルの`capture`、`antigravity-sync`、Cloud poller、export importerがイベントを受け取る。
 2. Claude Code on the webのcommand hookがcurlでWorkerへ転送し、D1へ保存する。
 3. `normalize_event`がsource、device、session、時刻、project情報を付与する。
    `finalize_event`は全取込経路でメタデータ付与後に資格情報をマスクし、
@@ -53,6 +53,21 @@ Markdown Vaultの基本インターフェースであり、Obsidian pluginやLoc
 
 CodexとClaude Codeのローカルtranscriptは便利だが、安定APIとは限らない。
 読み取れなければhook payloadへfallbackし、セッションメタデータは残す。
+
+### Antigravityのログは会話のステップ単位で保存する
+
+[公式のhook仕様](https://antigravity.google/docs/hooks/)が示す`transcriptPath`を
+`Stop`で読み、一括取り込みでも同じ処理を使う。Windows側のログをあとから
+参照できなくても再描画できるよう、表示用の本文を取り込み時にマスクしてSQLiteへ保存する。
+アプリとCLIで同じ会話が複製されることがあるため、本文のイベントにはログの保存場所を
+含めない。`conversationId`をセッションIDとし、`step_index`を含むfingerprintで
+重複を防ぐ。作業ディレクトリとGit情報はhookから得られた場合に記録する。
+
+JSONLの行形式は実ログに基づく。`DONE`の`USER_INPUT`（`USER_EXPLICIT`）と
+`PLANNER_RESPONSE`（`MODEL`）から`content`だけを本文として取り出す。
+入力に`<USER_REQUEST>`があるときはその内側だけを使う。
+`truncated_fields`で省略された本文は保存しない。同じステップの完全な行が
+`transcript_full.jsonl`にもあればそちらを優先する。
 
 ### Cloudごとに能力差を残す
 
