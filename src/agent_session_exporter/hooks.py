@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
+import shutil
 import tempfile
 import urllib.parse
 from collections.abc import Mapping
@@ -13,6 +15,12 @@ from typing import Any
 
 CODEX_EVENTS = ["UserPromptSubmit", "Stop", "SessionEnd"]
 CLAUDE_EVENTS = ["UserPromptSubmit", "Stop", "StopFailure", "SessionEnd"]
+ANTIGRAVITY_GROUP = "agent-session-exporter"
+LOCAL_HOOK_PATHS = {
+    "codex": ".codex/hooks.json",
+    "claude": ".claude/settings.json",
+    "antigravity": ".gemini/config/hooks.json",
+}
 
 
 def _command(source: str, executable: str) -> str:
@@ -65,6 +73,38 @@ def claude_hooks(executable: str = "ase") -> str:
     return json.dumps({"hooks": hooks}, ensure_ascii=False, indent=2)
 
 
+def _cmd_argument(value: str) -> str:
+    # Some wsl.exe versions include surrounding quotes in the distribution name.
+    if re.fullmatch(r"[\w.-]+", value):
+        return value
+    if not value or any(char in value for char in '"%!\r\n'):
+        raise ValueError("Unsupported character in Windows hook command.")
+    return f'"{value}"'
+
+
+def antigravity_hooks(executable: str = "ase", *, via_wsl: bool = False) -> str:
+    """Antigravity uses named groups and direct Stop handlers."""
+    command = _command("antigravity", executable)
+    if via_wsl:
+        distro = os.environ.get("WSL_DISTRO_NAME")
+        if not distro:
+            raise ValueError("Run --windows-home inside the target WSL distribution.")
+        if not Path(executable).is_absolute():
+            executable = shutil.which(executable) or ""
+        if not Path(executable).is_absolute():
+            raise ValueError("Specify the absolute WSL path to ase with --executable.")
+        command = (
+            f"wsl.exe --distribution {_cmd_argument(distro)} "
+            f"--exec {_cmd_argument(executable)} capture --source antigravity"
+        )
+    elif os.name == "nt":
+        command = f"{_cmd_argument(executable)} capture --source antigravity"
+    handler = {"type": "command", "command": command}
+    return json.dumps(
+        {ANTIGRAVITY_GROUP: {"Stop": [handler]}}, ensure_ascii=False, indent=2
+    )
+
+
 def claude_cloud_hooks(inbox_url: str) -> str:
     """Return Claude Cloud command-hook settings for the Worker inbox."""
     base = inbox_url.rstrip("/")
@@ -110,17 +150,11 @@ def claude_cloud_hooks(inbox_url: str) -> str:
     )
 
 
-def _settings(source: str, executable: str) -> dict[str, Any]:
-    raw = codex_hooks(executable) if source == "codex" else claude_hooks(executable)
-    value = json.loads(raw)
-    if not isinstance(value, dict):
-        raise TypeError("Internal hook generator returned invalid settings.")
-    return value
-
-
 def _handler_commands(group: object) -> set[str]:
     if not isinstance(group, Mapping):
         return set()
+    if group.get("command"):
+        return {str(group["command"])}
     handlers = group.get("hooks")
     if not isinstance(handlers, list):
         return set()
@@ -136,30 +170,37 @@ def install_local_hooks(
     *,
     executable: str = "ase",
     target: Path | None = None,
+    windows_home: Path | None = None,
 ) -> tuple[Path, int]:
     """Merge exporter hooks without replacing unrelated user settings."""
-    if source not in {"codex", "claude"}:
-        raise ValueError("source must be codex or claude.")
+    if source not in LOCAL_HOOK_PATHS:
+        raise ValueError("Unknown local hook source.")
+    if windows_home is not None:
+        if source != "antigravity" or target is not None:
+            raise ValueError("--windows-home requires antigravity without --target.")
+        if not (windows_home / ".gemini").is_dir():
+            raise ValueError(f"No .gemini directory in {windows_home}.")
     if target is None:
-        target = (
-            Path.home() / ".codex" / "hooks.json"
-            if source == "codex"
-            else Path.home() / ".claude" / "settings.json"
-        )
+        target = (windows_home or Path.home()) / LOCAL_HOOK_PATHS[source]
     target = target.expanduser()
     existing: dict[str, Any] = {}
     if target.exists():
-        with target.open(encoding="utf-8") as stream:
+        with target.open(encoding="utf-8-sig") as stream:
             loaded = json.load(stream)
         if not isinstance(loaded, dict):
             raise ValueError(f"Expected a JSON object in {target}.")
         existing = loaded
 
-    generated = _settings(source, executable)
-    existing_hooks = existing.setdefault("hooks", {})
+    if source == "antigravity":
+        group_key = ANTIGRAVITY_GROUP
+        raw = antigravity_hooks(executable, via_wsl=windows_home is not None)
+    else:
+        group_key = "hooks"
+        raw = codex_hooks(executable) if source == "codex" else claude_hooks(executable)
+    existing_hooks = existing.setdefault(group_key, {})
     if not isinstance(existing_hooks, dict):
-        raise TypeError(f"`hooks` must be a JSON object in {target}.")
-    generated_hooks = generated.get("hooks")
+        raise TypeError(f"`{group_key}` must be a JSON object in {target}.")
+    generated_hooks = json.loads(raw).get(group_key)
     if not isinstance(generated_hooks, Mapping):
         raise TypeError("Generated hooks are invalid.")
 
@@ -169,7 +210,7 @@ def install_local_hooks(
             continue
         event_groups = existing_hooks.setdefault(str(event), [])
         if not isinstance(event_groups, list):
-            raise TypeError(f"`hooks.{event}` must be an array in {target}.")
+            raise TypeError(f"`{group_key}.{event}` must be an array in {target}.")
         known_commands: set[str] = set()
         for group in event_groups:
             known_commands.update(_handler_commands(group))

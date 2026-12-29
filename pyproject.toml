@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "agent-session-exporter"
 version = "0.1.0"
-description = "Archive Codex and Claude sessions into an Obsidian Vault."
+description = "Archive Codex, Claude and Antigravity sessions into an Obsidian Vault."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }

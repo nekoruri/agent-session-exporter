@@ -1,6 +1,6 @@
 # agent-session-exporter
 
-Codex / Claude の会話イベントを収集し、SQLiteで正規化・重複排除したうえで、
+Codex / Claude / Antigravity の会話イベントを収集し、SQLiteで正規化・重複排除したうえで、
 Obsidian Vault向けのMarkdownへ変換するPython 3.11以上のCLIです。
 資格情報の検出にはdetect-secretsを使用します。
 
@@ -12,7 +12,8 @@ Obsidian Vault向けのMarkdownへ変換するPython 3.11以上のCLIです。
 - `src/agent_session_exporter/adapters.py`: transcriptやhookイベントから会話を復元
 - `src/agent_session_exporter/renderer.py`: Markdown生成とVault同期
 - `src/agent_session_exporter/cli.py`: `ase` コマンドの入口
-- `src/agent_session_exporter/hooks.py`: Codex / Claude hook設定
+- `src/agent_session_exporter/hooks.py`: Codex / Claude / Antigravity hook設定
+- `src/agent_session_exporter/antigravity.py`: Antigravity App / agy CLIの会話ログ取込
 - `src/agent_session_exporter/importers.py`: ChatGPT / Claude export取込
 - `src/agent_session_exporter/claude_cloud.py`: Worker受信箱からのpull
 - `src/agent_session_exporter/codex_cloud.py`: Codex Cloud CLI連携

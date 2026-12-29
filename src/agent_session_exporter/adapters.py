@@ -346,6 +346,27 @@ def _cloud_document(
     return base
 
 
+def _antigravity_document(events: list[StoredEvent], base: SessionDocument) -> SessionDocument:
+    base.project = next((event.project for event in events if event.cwd), base.project)
+    known = {
+        event.payload["text"] for event in events
+        if event.event_name == "TranscriptMessage" and event.payload["role"] == "user"
+    }
+    # Copies resumed separately in the App and CLI can reuse the same step index.
+    for event in sorted(events, key=lambda e: (e.occurred_at, e.payload.get("step_index", 0))):
+        payload = event.payload
+        if event.event_name == "TranscriptMessage":
+            base.messages.append(Message(
+                payload["role"], payload["text"], event.occurred_at, str(payload["step_index"])
+            ))
+        elif payload.get("prompt") and payload["prompt"] not in known:
+            base.messages.append(Message("user", payload["prompt"], event.occurred_at))
+    if base.messages:
+        base.started_at = base.messages[0].timestamp
+        base.ended_at = base.messages[-1].timestamp
+    return base
+
+
 def build_session_document(events: list[StoredEvent]) -> SessionDocument:
     """Build one normalized document from a session's stored events."""
     if not events:
@@ -381,6 +402,8 @@ def build_session_document(events: list[StoredEvent]) -> SessionDocument:
 
     if first.event_name == "ImportedConversation":
         return _imported_document(first, document)
+    if first.source == "antigravity":
+        return _antigravity_document(events, document)
     if first.source == "codex-cloud":
         for event in events:
             _cloud_document(event, document)

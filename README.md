@@ -1,13 +1,14 @@
 # agent-session-exporter
 
-Codex / Claude の会話履歴を、特定ワークスペースや `.ai/` に依存せず
+Codex / Claude / Antigravity の会話履歴を、特定ワークスペースや `.ai/` に依存せず
 Obsidian Vaultへ集約する小さなアーカイバです。
 
 ローカルCLI、デスクトップアプリ、Cloud環境では取得できる情報が異なるため、
 入口を複数用意し、共通イベント形式を経由して同じMarkdownへ変換します。
 
 ```text
-Codex / Claude Code hooks ───────────────┐
+Codex / Claude Code / Antigravity hooks ─┐
+Antigravity transcripts ─────────────────┤
 Codex Cloud CLI / data export ───────────┼─> local SQLite ─> Markdown ─> Vault
 Claude Code on the web ─> Worker ─> D1 ─> ase pull ────────┘             │
                                                                          └─> Obsidian Sync
@@ -19,11 +20,12 @@ Claude Code on the web ─> Worker ─> D1 ─> ase pull ───────�
 |---|---|---|
 | Codex CLI / Codex desktop host | ユーザーレベルのCodex hooks + transcript | 取得可能 |
 | Claude Code CLI / 対応デスクトップhost | ユーザーレベルのcommand hooks + transcript | 取得可能 |
+| Antigravity App / Antigravity CLI (`agy`) | `Stop` hook + transcript、または `ase antigravity-sync` | ユーザー入力と回答。WindowsからWSLへの集約にも対応 |
 | Claude Code on the web | remote専用command hookからcurlで転送 | `MessageDisplay`が有効なら取得可能 |
 | Codex Cloud | `codex cloud list/status/diff` | 公開CLIが返すメタデータ、初回prompt、diff。完全なtranscriptは対象外 |
 | ChatGPT / Claudeの一般Web・desktop | アカウントのdata exportを一括import | exportに含まれる会話 |
 
-これはバックアップ用途のツールです。Codex/Claude側の非公開データベースや
+これはバックアップ用途のツールです。各サービスの非公開データベースや
 DOMを直接読む方式には依存しません。
 
 ## 必要環境とインストール
@@ -127,6 +129,53 @@ ase migrate-destination --apply
 ある場合は、古い移動先を同じフォルダのhash付き隠しバックアップへ退避してから
 置き換えます。生成物ではないMarkdown、別セッション、最新内容を確認できない移動元は
 引き続き変更せずエラーにします。
+
+### Antigravity App と agy CLI
+
+Windowsアプリで使う環境は、設定の「Windows Subsystem for Linux (WSL)」で確認できます。
+アプリがWSLに接続していれば、同じディストリビューションの`agy`と
+`~/.gemini/config/hooks.json`を共有します。WSLのシェルで次のように設定します。
+
+```bash
+ase install-hooks --source antigravity --executable "$(command -v ase)"
+ase antigravity-sync --sync
+```
+
+最初のコマンドは既存の設定に`Stop` hookを追加します。以降はターン終了時に
+その会話を取り込み、`sync_on_capture`に従って同期します。2つ目は過去のログを
+取り込んでVaultを更新します。Windows単体で運用する場合はWindowsに`ase`を
+インストールし、PowerShellで`ase install-hooks --source antigravity`と
+`ase antigravity-sync --sync`を実行します。
+
+**Windows上で直接動くアプリの会話もWSLに集める場合**は、上のWSLの設定に加え、
+同じWSLのシェルでWindows側のユーザーフォルダーを指定します。
+
+```bash
+win_home="/mnt/c/Users/ユーザー名"
+ase hooks --source antigravity --windows-home "$win_home"
+ase install-hooks --source antigravity --windows-home "$win_home"
+ase antigravity-sync --windows-home "$win_home" --sync
+```
+
+`hooks`で出力を確認してから`install-hooks`でWindows側の
+`%USERPROFILE%\.gemini\config\hooks.json`に追記します。
+Windowsのhookは`wsl.exe`で現在のディストリビューションの`ase`を呼び出します。
+実行ファイルの絶対パスを固定するため、インストール先を変更したら設定も見直してください。
+Windows側にPythonや`ase`を追加する必要はありません。
+
+`antigravity-sync`はホーム以下の次の2か所を読みます。`--windows-home`を付けると、
+指定したホームの同じ2か所も対象になります。hookを使えない場合や取りこぼしが
+ある場合は、このコマンドを再実行できます。`--sync`を省くとSQLiteへの取り込みだけを行います。
+
+- アプリは`.gemini/antigravity/brain/<会話ID>/.system_generated/logs/transcript.jsonl`
+- CLIは`.gemini/antigravity-cli/brain/<会話ID>/.system_generated/logs/transcript.jsonl`
+
+同じ端末で同じ会話IDのログが両方にある場合は、`source: "antigravity"`の
+1ノートにまとめます。ユーザー入力を含む会話のうち、書き込みが完了した入力と回答を
+保存します。思考欄、ツールの引数や実行結果、システムメッセージは取り込みません。
+省略された本文は、同じフォルダーの`transcript_full.jsonl`に全文があれば回収します。
+JSONLのない過去の会話は回収できません。hookでログがまだない場合は、
+取得できた最新の入力とメタデータを保存します。
 
 ## 3. Claude Code on the web
 
@@ -281,3 +330,5 @@ python -m compileall -q src tests
 - [Codex Cloud CLI commands](https://learn.chatgpt.com/docs/developer-commands?surface=cli#cli-codex-cloud)
 - [Claude Code hooks](https://code.claude.com/docs/en/hooks)
 - [Claude Code on the web](https://code.claude.com/docs/en/claude-code-on-the-web)
+- [Antigravity App / CLI のhooks](https://antigravity.google/docs/hooks/)
+- [Antigravity App のWSL接続設定](https://antigravity.google/docs/settings/)
